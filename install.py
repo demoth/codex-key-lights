@@ -27,9 +27,13 @@ def save_json(path, value):
             draft.unlink(missing_ok=True)
 
 
-def same_group(group, template, commands):
-    return any(group == {**template, "hooks": [{**template["hooks"][0], "command": command}]}
-               for command in commands)
+def same_group(group, template, handler):
+    expected = {**template["hooks"][0], "command": handler["command"]}
+    # A label can change without creating a new hook.
+    expected.pop("statusMessage", None)
+    if "statusMessage" in handler:
+        expected["statusMessage"] = handler["statusMessage"]
+    return group == {**template, "hooks": [expected]}
 
 
 def main():
@@ -73,7 +77,7 @@ def main():
                     continue
                 if words[1:] in ([str(script), "--profile", str(profile), "hook"],
                                  [str(home / "keychron-rgb.py"), "hook"]):
-                    return same_group(group, template, [handler["command"]])
+                    return same_group(group, template, handler)
             return False
 
         if args.action == "install":

@@ -14,7 +14,9 @@ The hook restores your saved lighting when the last tracked session closes norma
 
 ## Other VIA keyboards
 
-The board needs wired VIA Raw HID and VIA RGB Matrix commands. Copy `example-profile.json`, set `usb_id` to the VID/PID reported by `lsusb`, and use the effect IDs from your board's VIA definition. Each status needs an effect ID and brightness. Speed and color are optional, and color is an array of hue and saturation. All values are integers from 0 to 255. Firmware defines which settings an effect uses.
+For the wired Keychron Q1 Pro ANSI (`3434:0610`), run `python3 install.py install --profile profiles/keychron-q1-pro.json`. This profile uses speed values supported by the board's VIA 10 firmware.
+
+The board needs wired VIA Raw HID and VIA lighting commands. Copy `example-profile.json`, set `usb_id` to the VID/PID reported by `lsusb`, and use the effect IDs from your board's VIA definition. Each status needs an effect ID and brightness. Speed and color are optional, and color is an array of hue and saturation. All values are integers from 0 to 255. Firmware defines which values it accepts and which settings an effect uses.
 
 Run `python3 keychron-rgb.py --profile my-board.json probe` first. Then try `working`, `waiting`, and `done` in place of `probe`, followed by `restore`. Install the profile with `python3 install.py install --profile my-board.json` once those effects work. Other boards are user-tested.
 

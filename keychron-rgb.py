@@ -19,6 +19,7 @@ GET_VALUE = 0x08
 SET_VALUE = 0x07
 RGB_MATRIX = 3
 BRIGHTNESS, EFFECT, SPEED, COLOR = 1, 2, 3, 4
+LEGACY_RGB_VALUES = {BRIGHTNESS: 0x80, EFFECT: 0x81, SPEED: 0x82, COLOR: 0x83}
 BREATHING, RAINBOW_CHEVRON, DIGITAL_RAIN = 2, 7, 17
 STATUS_LIGHTING = {
     # Digital Rain supplies its own green palette and timing.
@@ -85,8 +86,8 @@ def keyboard(usb_id):
     raise OSError(f"USB keyboard {usb_id} was not found")
 
 
-def exchange(fd, *data):
-    report = bytes(data).ljust(32, b"\0")
+def exchange(fd, header, *values):
+    report = bytes((*header, *values)).ljust(32, b"\0")
     if os.write(fd, b"\0" + report) != 33:
         raise OSError("short write to VIA keyboard")
     deadline = time.monotonic() + 0.15
@@ -97,36 +98,48 @@ def exchange(fd, *data):
         reply = os.read(fd, 32)
         if not reply or reply[0] == 0xff:
             raise OSError("VIA command unsupported by keyboard")
-        # For GET, firmware replaces the values following the three-byte header.
-        if len(reply) == 32 and reply.startswith(bytes(data[:3])):
+        # For GET, firmware replaces the values following the header.
+        if len(reply) == 32 and reply.startswith(bytes(header)):
             return reply
     raise OSError("VIA command timed out")
 
 
-def get_lighting(fd):
+def get_via_protocol(fd):
+    return int.from_bytes(exchange(fd, (0x01,))[1:3], "big")
+
+
+def lighting_exchange(fd, protocol, operation, field, *values):
+    if protocol <= 10:
+        header = (operation, LEGACY_RGB_VALUES[field])
+    else:
+        header = (operation, RGB_MATRIX, field)
+    return exchange(fd, header, *values)[len(header):]
+
+
+def get_lighting(fd, protocol):
     return {
-        "effect": exchange(fd, GET_VALUE, RGB_MATRIX, EFFECT)[3],
-        "brightness": exchange(fd, GET_VALUE, RGB_MATRIX, BRIGHTNESS)[3],
-        "speed": exchange(fd, GET_VALUE, RGB_MATRIX, SPEED)[3],
-        "color": list(exchange(fd, GET_VALUE, RGB_MATRIX, COLOR)[3:5]),
+        "effect": lighting_exchange(fd, protocol, GET_VALUE, EFFECT)[0],
+        "brightness": lighting_exchange(fd, protocol, GET_VALUE, BRIGHTNESS)[0],
+        "speed": lighting_exchange(fd, protocol, GET_VALUE, SPEED)[0],
+        "color": list(lighting_exchange(fd, protocol, GET_VALUE, COLOR)[:2]),
     }
 
 
-def apply_lighting(fd, lighting):
+def apply_lighting(fd, protocol, lighting):
     if "color" in lighting:
-        exchange(fd, SET_VALUE, RGB_MATRIX, COLOR, *lighting["color"])
+        lighting_exchange(fd, protocol, SET_VALUE, COLOR, *lighting["color"])
     if "speed" in lighting:
-        exchange(fd, SET_VALUE, RGB_MATRIX, SPEED, lighting["speed"])
-    exchange(fd, SET_VALUE, RGB_MATRIX, BRIGHTNESS, lighting["brightness"])
-    exchange(fd, SET_VALUE, RGB_MATRIX, EFFECT, lighting["effect"])
+        lighting_exchange(fd, protocol, SET_VALUE, SPEED, lighting["speed"])
+    lighting_exchange(fd, protocol, SET_VALUE, BRIGHTNESS, lighting["brightness"])
+    lighting_exchange(fd, protocol, SET_VALUE, EFFECT, lighting["effect"])
 
 
-def restore_lighting(fd, original):
+def restore_lighting(fd, protocol, original):
     # This V2 firmware rounds down when it converts VIA brightness to LED output.
-    apply_lighting(fd, original)
-    brightness = exchange(fd, GET_VALUE, RGB_MATRIX, BRIGHTNESS)[3]
+    apply_lighting(fd, protocol, original)
+    brightness = lighting_exchange(fd, protocol, GET_VALUE, BRIGHTNESS)[0]
     if brightness < original["brightness"]:
-        exchange(fd, SET_VALUE, RGB_MATRIX, BRIGHTNESS, min(original["brightness"] + 1, 255))
+        lighting_exchange(fd, protocol, SET_VALUE, BRIGHTNESS, min(original["brightness"] + 1, 255))
 
 
 def update_sessions(sessions, event):
@@ -235,17 +248,18 @@ def set_status(command, usb_id, statuses, event=None):
                 save()
                 return
             save()
+            protocol = get_via_protocol(fd)
             if state["original"] is None:
-                state["original"] = get_lighting(fd)
+                state["original"] = get_lighting(fd, protocol)
                 save()
             elif "speed" not in state["original"]:
-                state["original"]["speed"] = exchange(fd, GET_VALUE, RGB_MATRIX, SPEED)[3]
+                state["original"]["speed"] = lighting_exchange(fd, protocol, GET_VALUE, SPEED)[0]
                 save()
             if status is None:
-                restore_lighting(fd, state["original"])
+                restore_lighting(fd, protocol, state["original"])
                 state["original"] = None
             else:
-                apply_lighting(fd, lighting)
+                apply_lighting(fd, protocol, lighting)
             state["applied"] = lighting
             state["shown"] = status
             save()
@@ -261,9 +275,8 @@ def main():
         usb_id, statuses = load_profile(args.profile)
         if args.command == "probe":
             with keyboard(usb_id) as (fd, _):
-                version = exchange(fd, 0x01)
-                print(json.dumps({"usb_id": usb_id, "via_protocol": int.from_bytes(version[1:3], "big"),
-                                  **get_lighting(fd)}))
+                protocol = get_via_protocol(fd)
+                print(json.dumps({"usb_id": usb_id, "via_protocol": protocol, **get_lighting(fd, protocol)}))
         else:
             if args.command == "hook":
                 event = json.load(sys.stdin)
